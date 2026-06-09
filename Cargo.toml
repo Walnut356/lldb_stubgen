@@ -1,0 +1,3 @@
+[workspace]
+members = ["lldb_stubgen", "py_sig"]
+resolver = "3"
