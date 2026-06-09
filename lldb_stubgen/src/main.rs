@@ -133,7 +133,7 @@ fn main() {
     )
     .unwrap();
 
-    output.write_all(format!("Stubs generated for: {version}\n\n").as_bytes()).unwrap();
+    output.write_all(format!("\"\"\"Stubs generated for: {version}\"\"\"\n\n").as_bytes()).unwrap();
 
     let (sender, receiver) = sync_channel::<String>(1024);
 
