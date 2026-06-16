@@ -123,7 +123,7 @@ fn main() {
         .write_all(b"# ty:ignore[invalid-argument-type, invalid-type-form]\nfrom __future__ import annotations\nfrom typing import Any, Callable, overload, override, TypeAlias, Optional\nCEnum: TypeAlias = int\n\n")
         .unwrap();
 
-    let mut version = String::from_utf8(
+    let version = String::from_utf8(
         std::process::Command::new("lldb")
             .arg("--version")
             .stdout(Stdio::piped())
@@ -133,7 +133,9 @@ fn main() {
     )
     .unwrap();
 
-    output.write_all(format!("\"\"\"Stubs generated for: {version}\"\"\"\n\n").as_bytes()).unwrap();
+    output
+        .write_all(format!("\"\"\"Stubs generated for: {version}\"\"\"\n\n").as_bytes())
+        .unwrap();
 
     let (sender, receiver) = sync_channel::<String>(1024);
 
@@ -333,23 +335,25 @@ fn handle_class(class: &mut StmtClassDef) {
 
                 let is_init = f.name.as_str() == "__init__";
 
-                if let Some(docstring) = f.body[0]
-                    .clone()
-                    .as_expr_stmt()
-                    .and_then(|x| x.value.as_string_literal_expr())
-                {
-                    let f_name = f.name.clone();
-                    let malformed = class.name.as_str() == "SBEvent" && is_init;
+                let f_name = f.name.clone();
+                let malformed = class.name.as_str() == "SBEvent" && is_init;
 
+                let doc = f.body[0].clone();
+
+                let docstring = doc
+                    .as_expr_stmt()
+                    .and_then(|x| x.value.as_string_literal_expr());
+
+                if docstring.is_none() {
+                    f.body[0] = ellipsis_stmt();
+                    f.body.truncate(1);
+                }
+
+                if let Some(mut raw_sig) = resolve_sig(&class.name, &f_name, docstring.map(|x| x.value.to_str()), malformed) {
                     // if f_name.as_str() == "GetBasicType" && class.name.as_str() == "SBType" {
                     //     println!("here");
                     //     println!("{:?}", &f.parameters)
                     // }
-
-                    let mut raw_sig = match sig_override(class.name.as_str(), f_name.as_str()) {
-                        Some(x) => x,
-                        _ => sig_from_docstring(&f_name, docstring.value.to_str(), malformed),
-                    };
 
                     // if it's not marked as a static method but we don't have a `self`, insert `self`. Fixes methods with malformed docstrings like SBValue.GetNumChildren
                     if f.decorator_list.is_empty() && raw_sig.is_empty() {
@@ -378,7 +382,7 @@ fn handle_class(class: &mut StmtClassDef) {
                         f.returns = raw_sig[0].ret.as_ref().map(|x| Box::new(name_expr(x)));
 
                         for raw in raw_sig[0].params.iter() {
-                            if raw.name == "self" {
+                            if raw.name == "self" || raw.name == "cls" {
                                 f.parameters.args.push(ParameterWithDefault {
                                     range: Default::default(),
                                     node_index: Default::default(),
@@ -386,7 +390,7 @@ fn handle_class(class: &mut StmtClassDef) {
                                         range: Default::default(),
                                         node_index: Default::default(),
                                         name: ruff_python_ast::Identifier {
-                                            id: Name::new("self"),
+                                            id: Name::new(&raw.name),
                                             range: Default::default(),
                                             node_index: Default::default(),
                                         },
@@ -436,16 +440,15 @@ fn handle_class(class: &mut StmtClassDef) {
                                 body: vec![Stmt::Expr(StmtExpr {
                                     node_index: Default::default(),
                                     range: Default::default(),
-                                    value: Box::new(Expr::StringLiteral(docstring.clone())),
+                                    value: Box::new(docstring.map(|x| Expr::StringLiteral(x.clone())).unwrap_or_else(ellipsis_expr)),
                                 })],
                             };
 
                             overload.returns = sig.ret.as_ref().map(|x| Box::new(name_expr(x)));
 
-
                             overload.parameters.args.clear();
                             for raw in sig.params.iter() {
-                                if raw.name == "self" {
+                                if raw.name == "self" || raw.name == "cls" {
                                     overload.parameters.args.push(ParameterWithDefault {
                                         range: Default::default(),
                                         node_index: Default::default(),
@@ -453,7 +456,7 @@ fn handle_class(class: &mut StmtClassDef) {
                                             range: Default::default(),
                                             node_index: Default::default(),
                                             name: ruff_python_ast::Identifier {
-                                                id: Name::new("self"),
+                                                id: Name::new(&raw.name),
                                                 range: Default::default(),
                                                 node_index: Default::default(),
                                             },
@@ -718,6 +721,16 @@ impl RawSig {
 
 // }
 
+fn resolve_sig(
+    class_name: &str,
+    fn_name: &str,
+    docstring: Option<&str>,
+    malformed: bool,
+) -> Option<Vec<RawSig>> {
+    sig_override(class_name, fn_name)
+        .or_else(|| docstring.map(|d| sig_from_docstring(fn_name, d, malformed)))
+}
+
 fn sig_from_docstring(fn_name: &str, docstring: &str, malformed: bool) -> Vec<RawSig> {
     let is_init = fn_name == "__init__";
 
@@ -824,12 +837,17 @@ fn sig_override(class_name: &str, func_name: &str) -> Option<Vec<RawSig>> {
     match class_name {
         "SBDebugger" => SB_DEBUGGER_OVERRIDES.get(func_name).map(|x| x()),
         "SBFile" => SB_FILE_OVERRIDES.get(func_name).map(|x| x()),
+        "SBAttachInfo" => SB_ATTACH_INFO_OVERRIDES.get(func_name).map(|x| x()),
+        "SBBlock" if func_name == "get_range_at_index" => Some(sigs![
+            ("self", "idx": "int") -> "list[SBAddress]"
+        ]),
+        "SBBreakpoint" => SB_BREAKPOINT_OVERRIDES.get(func_name).map(|x| x()),
         "SBProcess" if func_name == "ReadMemory" => {
-            Some(sigs![("self", "addr": "int", "length": "int")])
+            Some(sigs![("self", "addr": "int", "length": "int", "error": "SBError") -> "bytes"])
         }
-        "SBData" if func_name == "ReadRawData" => {
-            Some(sigs![("self", "error": "SBError", "offset": "int", "length": "int") -> "bytes"])
-        }
+        "SBCommandInterpreter" => SB_COMMAND_INTERPRETER_OVERRIDES.get(func_name).map(|x| x()),
+        "SBData" => SB_DATA_OVERRIDES.get(func_name).map(|x| x()),
+        "ranges_access" => RANGES_ACCESS_OVERRIDES.get(func_name).map(|x| x()),
         _ => None,
     }
 }
@@ -837,7 +855,7 @@ fn sig_override(class_name: &str, func_name: &str) -> Option<Vec<RawSig>> {
 static SB_DEBUGGER_OVERRIDES: phf::Map<&'static str, fn() -> Vec<RawSig>> = phf_map!(
     "GetBroadcasterClass" => || sigs!(-> CEnum),
     "SupportsLanguage" => || sigs![("language": "CEnum") -> "bool"],
-    "GetProgressFromEvent" => || sigs![("event": "SBEvent") -> "list"],
+    "GetProgressFromEvent" => || sigs![("event": "SBEvent") -> "list[Any]"],
     "GetProgressDataFromEvent"
     | "GetDiagnosticFromEvent" => || sigs![("event": "SBEvent") -> "SBStructuredData"],
     "InitializeWithErrorHandling" => || sigs!(-> "SBError"),
@@ -865,10 +883,118 @@ static SB_DEBUGGER_OVERRIDES: phf::Map<&'static str, fn() -> Vec<RawSig>> = phf_
     "HandleProcessEvent" => || sigs![
         ("self", "process": "SBProcess", "event": "SBEvent", "f1": "SBFile", "f2": "SBFile")
     ],
+    "CreateTargetWithFileAndTargetTriple" => || sigs![("self", "filename": "str", "target_triple": "str") -> "SBTarget"],
+    "CreateTargetWithFileAndArch" | "FindTargetWithFileAndArch" => || sigs![("self", "filename": "str", "archname": "str") -> "SBTarget"],
+    "CreateTarget" => || sigs![
+        ("self", "filename": "str") -> "SBTarget",
+        ("self", "filename": "str", "target_triple": "str", "archname": "str", "add_dependent_modules": "bool") -> "SBTarget"
+    ],
+    "GetTargetAtIndex" => || sigs![("self", "idx": "int") -> "SBTarget"],
+    "GetIndexOfTarget" => || sigs![("self", "target": "SBTarget") -> "int"],
+    "FindTargetWithProcessID" => || sigs![("self", "pid": "int") -> "SBTarget"],
+    "FindTargetByGloballyUniqueID" => || sigs![("self", "id": "int") -> "SBTarget"],
+    "GetSelectedTarget" => || sigs![("self") -> "SBTarget"],
+    "SetSelectedTarget" => || sigs![("self", "target": "SBTarget")],
+    "GetSelectedPlatform" => || sigs![("self") -> "SBPlatform"],
+    "SetSelectedPlatform" => || sigs![("self", "platform": "SBPlatform")],
+    "GetSourceManager" => || sigs![("self") -> "SBSourceManager"],
+    "SetCurrentPlatform" => || sigs![("self", "platform_name": "str")],
+    "SetCurrentPlatformSDKRoot" => || sigs![("self", "sysroot": "str")],
+    "SetUseExternalEditor"
+        | "SetUseColor"
+        | "SetShowInlineDiagnostics"
+        | "SetUseSourceCache"
+        | "SetCloseInputOnEOF" => || sigs![("self", "input": "bool")],
+    "GetUseExternalEditor"
+        | "GetUseColor"
+        | "GetUseSourceCache"
+        | "GetCloseInputOnEOF" => || sigs![("self") -> "bool"],
+    "GetDefaultArchitecture" => || sigs![("arch_name": "str", "arch_name_len": "int") -> "bool"],
+    "SetDefaultArchitecture" => || sigs![("arch_name": "str") -> "bool"],
+    "GetScriptingLanguage" => || sigs![("self", "script_language_name": "str")-> "CEnum"],
+    "GetScriptInterpreterInfo" => || sigs![("self", "language": "CEnum") -> "SBStructuredData"],
+    "GetVersionString" => || sigs![() -> "str"],
+    "StateAsCString" => || sigs![("state": "CEnum") -> "str"],
+    "GetBuildConfiguration" => || sigs![() -> "SBStructuredData"],
+    "StateIsRunningState" | "StateIsStoppedState" => || sigs![("state": "CEnum") -> "bool"],
+    "EnableLog" => || sigs![("self", "channel": "str", "categories": "list[str]") -> "bool"],
+    "SetLoggingCallback" | "SetDestroyCallback" => || sigs![("self", "callback": "Optional[Callable[..., Any]]")],
+    "AddDestroyCallback" => || sigs![("self", "destroy_callback": "Optional[Callable[..., Any]]") -> "CEnum"],
+    "RemoveDestroyCallback" => || sigs![("self", "token": "CEnum") -> "bool"],
+    "DispatchInput"=> || sigs![("self", "data": "str")],
+    "GetInstanceName"
+        | "GetPrompt"
+        | "GetReproducerPath" => || sigs![("self") -> "str"],
+    "FindDebuggerWithID" => || sigs![("id": "int") -> "SBDebugger"],
+    "SetInternalVariable" => || sigs![("var_name": "str", "value": "str", "debugger_instance_name": "str") -> "SBError"],
+    "GetInternalVariableValue" => || sigs![("var_name": "str", "debugger_instance_name": "str") -> "SBStringList"],
+    "GetDescription" => || sigs![("self", "description": "SBStream") -> "bool"],
+    "SetTerminalWidth" | "SetTerminalHeight" => || sigs![("self", "val": "int")],
+    "GetTerminalHeight"
+        | "GetTerminalWidth"
+        | "GetID"
+        | "GetNumTargets"
+        | "GetScriptLanguage"
+        | "GetREPLLanguage"
+        | "GetNumCategories" => || sigs![("self") -> "int"],
+    "SetPrompt" => || sigs![("self", "prompt": "str")],
+    "SetScriptLanguage" | "SetREPLLanguage"=> || sigs![("self", "lang": "CEnum")],
+    "GetCategory" => || sigs![
+        ("self", "name": "str") -> "SBTypeCategory",
+        ("self", "lang": "CEnum") -> "SBTypeCategory",
+    ],
+    "CreateCategory"=> || sigs![("self", "category_name": "str") -> "SBTypeCategory"],
+    "DeleteCategory"=> || sigs![("self", "category_name": "str") -> "bool"],
+    "GetCategoryAtIndex"=> || sigs![("self", "index": "int") -> "SBTypeCategory"],
+    "GetDefaultCategory"=> || sigs![("self") -> "SBTypeCategory"],
+    "GetFormatForType" => || sigs![("self", "type_name_spec": "SBTypeNameSpecifier") -> "SBTypeFormat"],
+    "GetSummaryForType" => || sigs![("self", "type_name_spec": "SBTypeNameSpecifier") -> "SBTypeSummary"],
+    "GetFilterForType" => || sigs![("self", "type_name_spec": "SBTypeNameSpecifier") -> "SBTypeFilter"],
+    "GetSyntheticForType" => || sigs![("self", "type_name_spec": "SBTypeNameSpecifier") -> "SBTypeSynthetic"],
+    "RunREPL" => || sigs![("self", "language": "CEnum", "repl_options": "str") -> "SBError"],
+    "LoadTraceFromFile" => || sigs![("self", "error": "SBError", "trace_description_file": "SBFileSpec") -> "SBTrace"],
+    "SetOutputFileHandle"
+        | "SetInputFileHandle"
+        | "SetErrorFileHandle" => || sigs![("self", "file": "Any", "transfer_ownership": "Any")]
+
 );
 
 static SB_FILE_OVERRIDES: phf::Map<&'static str, fn() -> Vec<RawSig>> = phf_map!(
     "Read" | "Write" => || sigs![("self", "buffer": "bytearray") -> "tuple[SBError, int]"],
+);
+
+static SB_ATTACH_INFO_OVERRIDES: phf::Map<&'static str, fn() -> Vec<RawSig>> = phf_map!(
+    "SetWaitForLaunch" => || sigs![
+        ("self", "wait_for_next_process": "bool", "async_attach": "bool"="False"),
+    ],
+    "SetListener" | "SetShadowListener" => || sigs![
+        ("self", "listener": "SBListener")
+    ]
+);
+
+static RANGES_ACCESS_OVERRIDES: phf::Map<&'static str, fn() -> Vec<RawSig>> = phf_map!(
+    "__init__" => || sigs![("self", "sbblock": "SBBlock")],
+    "__getitem__" => || sigs![("self", "key": "int | SBBlock") -> "list[SBAddress]"]
+);
+
+static SB_BREAKPOINT_OVERRIDES: phf::Map<&'static str, fn() -> Vec<RawSig>> = phf_map!(
+    "SetIsHardware" => || sigs![("self", "is_hardware": "bool")],
+    "AddLocation" => || sigs![("self", "address": "SBAddress") -> "SBError"]
+);
+
+static SB_COMMAND_INTERPRETER_OVERRIDES: phf::Map<&'static str, fn() -> Vec<RawSig>> = phf_map!(
+    "CommandExists"
+    | "UserCommandExists"
+    | "AliasExists" => || sigs![("self", "cmd": "str") -> "bool"],
+    "GetIOHandlerControlSequence" => || sigs![("self", "character": "str") -> "str"],
+    "AllowExitCodeOnQuit" | "SetAllowRepeats" => || sigs![("self", "allow": "bool")],
+    "ResolveCommand" => || sigs![("self", "command_line": "str", "result": "SBCommandReturnObject")],
+);
+
+static SB_DATA_OVERRIDES: phf::Map<&'static str, fn() -> Vec<RawSig>> = phf_map!(
+    "CreateDataFromInt" => || sigs![("cls", "value": "int", "size": "Optional[int]"="None", "target": "Optional[SBTarget]"="None", "ptr_size": "Optional[int]"="None", "endian": "Optional[CEnum]"="None") -> "SBData"],
+    "_make_helper" => || sigs![("self", "sbdata": "SBData", "getfunc": "Callable[[SBData, SBError, slice | int], list[int] | list[float]]", "itemsize": "int") -> "read_data_helper"],
+    "ReadRawData" => || sigs![("self", "error": "SBError", "offset": "int", "length": "int") -> "bytes"]
 );
 
 fn c_type_to_py(ty: &str) -> String {

@@ -115,16 +115,17 @@ fn handle_params(input: &mut Peekable<impl Iterator<Item = TokenTree>>) -> Token
             let mut params = Vec::new();
 
             while stream.peek().is_some() {
-                let mut is_self = false;
+                let mut is_self_or_cls = false;
 
                 let param_name = match stream.next().unwrap() {
                     TokenTree::Ident(ident) => {
                         let ident_str = ident.to_string();
-                        is_self = ident_str == "self";
+                        is_self_or_cls = ident_str == "self" || ident_str == "cls";
                         TokenTree::Literal(Literal::string(&ident_str))
                     }
                     TokenTree::Literal(literal) => {
-                        is_self = literal.to_string() == Literal::string("self").to_string();
+                        is_self_or_cls = literal.to_string() == Literal::string("self").to_string()
+                            || literal.to_string() == Literal::string("cls").to_string();
                         TokenTree::Literal(literal)
                     }
                     _ => panic!("Expected type name ident or string literal"),
@@ -147,7 +148,7 @@ fn handle_params(input: &mut Peekable<impl Iterator<Item = TokenTree>>) -> Token
                     None => TokenTree::Literal(Literal::string("")),
                 };
 
-                if is_self {
+                if is_self_or_cls {
                     param_type = TokenTree::Literal(Literal::string(""));
                 }
 
@@ -197,6 +198,12 @@ fn handle_params(input: &mut Peekable<impl Iterator<Item = TokenTree>>) -> Token
                                 ]),
                                 _ => panic!("4"),
                             };
+
+                            if let Some(TokenTree::Punct(punct)) = stream.peek()
+                                && punct.as_char() == ','
+                            {
+                                stream.next();
+                            }
                         }
                         _ => panic!("5"),
                     },
