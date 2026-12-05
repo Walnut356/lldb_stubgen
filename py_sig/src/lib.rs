@@ -40,7 +40,7 @@ fn sig_inner(input: &mut Peekable<impl Iterator<Item = TokenTree>>) -> TokenStre
             {
                 assignments.push(handle_return(input));
             } else if punct.as_char() == ',' {
-                assignments.push(TokenTree::Ident(Ident::new("None", Span::call_site())).into())
+                assignments.push(TokenTree::Ident(Ident::new("None", Span::call_site())).into());
             }
         }
         None => assignments.push(TokenTree::Ident(Ident::new("None", Span::call_site())).into()),
@@ -98,9 +98,10 @@ fn handle_return(tokens: &mut Peekable<impl Iterator<Item = TokenTree>>) -> Toke
 fn handle_params(input: &mut Peekable<impl Iterator<Item = TokenTree>>) -> TokenStream {
     let params = match input.peek().cloned() {
         Some(TokenTree::Group(group)) if !group.stream().is_empty() => {
-            if group.delimiter() != Delimiter::Parenthesis {
-                panic!("Expected group delimited by parenthesis")
-            }
+            assert!(
+                group.delimiter() == Delimiter::Parenthesis,
+                "Expected group delimited by parenthesis"
+            );
 
             input.next();
 
@@ -115,7 +116,7 @@ fn handle_params(input: &mut Peekable<impl Iterator<Item = TokenTree>>) -> Token
             let mut params = Vec::new();
 
             while stream.peek().is_some() {
-                let mut is_self_or_cls = false;
+                let is_self_or_cls;
 
                 let param_name = match stream.next().unwrap() {
                     TokenTree::Ident(ident) => {
@@ -176,7 +177,7 @@ fn handle_params(input: &mut Peekable<impl Iterator<Item = TokenTree>>) -> Token
                         ',' => {
                             stream.next();
                             assignments
-                                .push(TokenTree::Ident(Ident::new("None", Span::call_site())))
+                                .push(TokenTree::Ident(Ident::new("None", Span::call_site())));
                         }
                         '=' => {
                             stream.next();

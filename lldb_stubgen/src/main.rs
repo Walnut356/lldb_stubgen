@@ -10,12 +10,11 @@ use std::{
         mpsc::{Receiver, TryRecvError, sync_channel},
     },
     thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use ruff_python_ast::{
-    AtomicNodeIndex, Decorator, Expr, ExprContext, ExprEllipsisLiteral, ExprName,
-    ExprNumberLiteral, Int, Number, Parameter, ParameterWithDefault, Stmt, StmtClassDef, StmtExpr,
+    Decorator, Expr, ExprContext, ExprEllipsisLiteral, ExprName, Int, Parameter, ParameterWithDefault, Stmt, StmtClassDef, StmtExpr,
     StmtFunctionDef, name::Name,
 };
 use ruff_python_codegen::{Generator, Indentation};
@@ -33,21 +32,20 @@ fn check_constant(
     child_in: &mut ChildStdin,
     recv: &Receiver<String>,
 ) -> (String, String) {
-    match name {
-        "swig_version" => ("tuple[int, int, int]".to_owned(), "...".to_owned()),
-        _ => {
-            let res = repl(
-                format!("script import check;check.const('{name}')").as_str(),
-                child_in,
-                recv,
-            );
+    if name == "swig_version" {
+        ("tuple[int, int, int]".to_owned(), "...".to_owned())
+    } else {
+        let res = repl(
+            format!("script import check;check.const('{name}')").as_str(),
+            child_in,
+            recv,
+        );
 
-            // dbg!(&res);
-            // return out;
-            res.split_once(" ")
-                .map(|x| (x.0.trim().to_owned(), x.1.trim().to_owned()))
-                .unwrap_or((res, "...".to_owned()))
-        }
+        // dbg!(&res);
+        // return out;
+        res.split_once(' ')
+            .map(|x| (x.0.trim().to_owned(), x.1.trim().to_owned()))
+            .unwrap_or((res, "...".to_owned()))
     }
 }
 
@@ -123,7 +121,9 @@ fn main() {
         .write_all(b"# ty:ignore[invalid-argument-type, invalid-type-form]\nfrom __future__ import annotations\nfrom typing import Any, Callable, overload, override, TypeAlias, Optional, Literal\nCEnum: TypeAlias = int\n\n")
         .unwrap();
 
-    output.write_all(b"class VoidPtr:\n    def __int__(self): ...\n\n");
+    output
+        .write_all(b"class VoidPtr:\n    def __int__(self): ...\n\n")
+        .unwrap();
 
     let version = String::from_utf8(
         std::process::Command::new("lldb")
@@ -218,27 +218,27 @@ fn main() {
 
                 match t.as_str() {
                     "int" => {
-                        let num: Int = v
-                            .parse::<i64>()
-                            .map(|x| (x as u64).into())
-                            .unwrap_or_else(|_| v.parse::<u64>().unwrap().into());
+                        let num: Int = v.parse::<i64>().map_or_else(
+                            |_| v.parse::<u64>().unwrap().into(),
+                            |x| (x as u64).into(),
+                        );
                         // Box::new(Expr::NumberLiteral(ExprNumberLiteral {
                         //     value: Number::Int(num),
                         //     node_index: AtomicNodeIndex::default(),
                         //     range: Default::default(),
                         // }))
 
-                        writeln!(output, "{n}: Literal[{num}]");
+                        writeln!(output, "{n}: Literal[{num}]").unwrap();
                     }
                     _ => {
                         writeln!(output, "{n}: {t} = ...").unwrap();
                     }
-                };
+                }
             }
             Stmt::FunctionDef(f) => {
                 // let fn_name = f.name.as_str();
                 if is_string_lit(&f.body[0]) {
-                    f.body.truncate(1)
+                    f.body.truncate(1);
                 } else {
                     f.body.clear();
                     f.body.push(ellipsis_stmt());
@@ -251,21 +251,21 @@ fn main() {
                     class_start = Instant::now();
                     first_class = false;
                 }
-                if c.name.starts_with("_") {
+                if c.name.starts_with('_') {
                     continue;
                 }
 
                 handle_class(c);
                 let text = unparse_stmt(stmt);
                 let text = text.replace("\\r\\n", "\n");
-                writeln!(output, "{}\n", text).unwrap();
+                writeln!(output, "{text}\n").unwrap();
             }
-            Stmt::Try(_) | Stmt::Delete(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => continue,
+            Stmt::Try(_) | Stmt::Delete(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => {}
             _ => {
                 let text = unparse_stmt(stmt);
                 if !text.starts_with("_lldb.") {
                     let text = text.replace("\\r\\n", "\n");
-                    writeln!(output, "{}", text).unwrap();
+                    writeln!(output, "{text}").unwrap();
                 }
             }
         }
@@ -323,7 +323,7 @@ fn handle_class(class: &mut StmtClassDef) {
                     *s.value = ellipsis_expr();
                 }
 
-                i += 1
+                i += 1;
             }
 
             Stmt::FunctionDef(f) => {
@@ -348,7 +348,7 @@ fn handle_class(class: &mut StmtClassDef) {
                 ipow_seen = ipow_seen || is_ipow;
 
                 if is_eq || is_ne || matches!(f.name.as_str(), "__repr__" | "__str__") {
-                    f.decorator_list.push(override_decorator())
+                    f.decorator_list.push(override_decorator());
                 }
 
                 let is_init = f.name.as_str() == "__init__";
@@ -392,7 +392,7 @@ fn handle_class(class: &mut StmtClassDef) {
                     } else if f.decorator_list.is_empty() && raw_sig[0].params.is_empty() {
                         raw_sig[0].params.push(RawParam {
                             name: "self".to_owned(),
-                            ty: "".to_owned(),
+                            ty: String::new(),
                             default: None,
                         });
                     }
@@ -404,7 +404,7 @@ fn handle_class(class: &mut StmtClassDef) {
                         f.parameters.args.clear();
                         f.returns = raw_sig[0].ret.as_ref().map(|x| Box::new(name_expr(x)));
 
-                        for raw in raw_sig[0].params.iter() {
+                        for raw in &raw_sig[0].params {
                             if raw.name == "self" || raw.name == "cls" {
                                 f.parameters.args.push(ParameterWithDefault {
                                     range: Default::default(),
@@ -463,18 +463,16 @@ fn handle_class(class: &mut StmtClassDef) {
                                 body: vec![Stmt::Expr(StmtExpr {
                                     node_index: Default::default(),
                                     range: Default::default(),
-                                    value: Box::new(
-                                        docstring
-                                            .map(|x| Expr::StringLiteral(x.clone()))
-                                            .unwrap_or_else(ellipsis_expr),
-                                    ),
+                                    value: Box::new(docstring.map_or_else(ellipsis_expr, |x| {
+                                        Expr::StringLiteral(x.clone())
+                                    })),
                                 })],
                             };
 
                             overload.returns = sig.ret.as_ref().map(|x| Box::new(name_expr(x)));
 
                             overload.parameters.args.clear();
-                            for raw in sig.params.iter() {
+                            for raw in &sig.params {
                                 if raw.name == "self" || raw.name == "cls" {
                                     overload.parameters.args.push(ParameterWithDefault {
                                         range: Default::default(),
@@ -512,7 +510,7 @@ fn handle_class(class: &mut StmtClassDef) {
                             }
                             // f.returns = sig.ret.as_ref().map(|x| Box::new(name_expr(x)));
 
-                            append.push(overload)
+                            append.push(overload);
                         }
                     }
                 } else {
@@ -596,14 +594,14 @@ impl RawParam {
         Self {
             name: name.to_string(),
             ty: ty.to_string(),
-            default: default.map(|x| x.to_string()),
+            default: default.map(str::to_owned),
         }
     }
 
     pub fn _self() -> Self {
         Self {
             name: "self".to_owned(),
-            ty: "".to_owned(),
+            ty: String::new(),
             default: None,
         }
     }
@@ -619,7 +617,7 @@ impl RawSig {
     pub fn new(params: &[RawParam], ret: Option<&'static str>) -> Self {
         Self {
             params: params.to_vec(),
-            ret: ret.map(|x| x.to_string()),
+            ret: ret.map(str::to_owned),
         }
     }
 
@@ -637,116 +635,6 @@ impl RawSig {
         }
     }
 }
-
-// macro_rules! param_builder {
-//     ($param:literal: $ty:literal) => {
-//         RawParam {
-//             name: $param.to_owned(),
-//             ty: $ty.to_owned(),
-//             default: None,
-//         }
-//     };
-//     ($param:literal: $ty:literal, $($tail:tt)*) => {
-//             param_builder!($param: $ty)
-//             // param_builder!($($tail)*),
-
-//         // RawParam {
-//         //     name: $param.to_owned(),
-//         //     ty: $ty.to_owned(),
-//         //     default: None,
-//         // }
-//         // $(param_builder!($tail))*
-
-//     };
-//     // ($param:literal: $ty:literal = $default:literal$(,)?) => {
-//     //     RawParam {
-//     //         name: $param.to_owned(),
-//     //         ty: $ty.to_owned(),
-//     //         default: Some($default.to_owned()),
-//     //     }
-//     // };
-//     (-> $x:tt) => {
-//     }
-// }
-
-// macro_rules! sig {
-//     ($($param:literal: $ty:tt),* $(,)?-> $ret:literal) => {
-//         RawSig {
-//             params: vec![
-//                 $(param_builder!{$param: $ty}),*
-//             ],
-//             ret: Some($ret.to_owned())
-//         }
-//     };
-//     ($($param:literal: $($ty:tt)*),*) => {
-//         RawSig {
-//             params: vec![
-//                 $(param_builder!{$param: $($ty)*}),*
-//             ],
-//             ret: None
-//         }
-//     };
-// }
-
-// macro_rules! ret_maybe {
-//     () => {None};
-//     ($token: tt $($tail:tt)*) => {
-//         ret_maybe!($($tail)*)
-//     };
-//     (-> $ret:literal) => {
-//         Some($ret.to_owned())
-//     };
-// }
-
-// /// Same as `sig!()`, but inserts a `self` param
-// macro_rules! method {
-//     ($param:literal: $($ty:tt)*) => {
-//         RawSig {
-//             params:vec![
-//                 param_builder!{"self": "", $param: $($ty)*},
-//             ],
-//             ret: ret_maybe!($($ty)*)
-//         }
-//     };
-//     (-> $ret:literal) => {
-//         RawSig {
-//             params: vec![
-//                 RawParam {
-//                     name: "self".into(),
-//                     ty: "".into(),
-//                     default: None,
-//                 },
-//             ],
-//             ret: Some($ret.to_owned())
-//         }
-//     };
-//     () => {
-//                 RawSig {
-//             params: vec![
-//                 RawParam {
-//                     name: "self".into(),
-//                     ty: "".into(),
-//                     default: None,
-//                 },
-//             ],
-//             ret: None
-//         }
-//     }
-//     // ($($param:literal: $ty:tt),* -> $ret:literal) => {
-//     //     RawSig {
-//     //         params: vec![
-//     //             RawParam {
-//     //                 name: "self".into(),
-//     //                 ty: "".into(),
-//     //                 default: None,
-//     //             },
-//     //             $(param_builder!{$param: $ty}),*
-//     //         ],
-//     //         ret: Some($ret.to_owned())
-//     //     }
-//     // };
-
-// }
 
 fn resolve_sig(
     class_name: &str,
@@ -766,7 +654,7 @@ fn sig_from_docstring(fn_name: &str, docstring: &str, malformed: bool) -> Vec<Ra
     let lines: &mut dyn Iterator<Item = &str> = if !malformed {
         &mut docstring.lines().filter_map(|x| {
             let x = x.trim();
-            if x.starts_with(fn_name) && (x.ends_with(")") || x.contains("-> ")) {
+            if x.starts_with(fn_name) && (x.ends_with(')') || x.contains("-> ")) {
                 x.strip_prefix(fn_name)
             } else {
                 None
@@ -786,15 +674,12 @@ fn sig_from_docstring(fn_name: &str, docstring: &str, malformed: bool) -> Vec<Ra
             .unwrap_or_else(|| line.split_once(')').unwrap());
 
         if !ret_info.is_empty() && !is_init {
-            sig.ret = Some(
-                c_type_to_py(
-                    ret_info
-                        .trim()
-                        .strip_suffix(" (make an event that contains a C string)")
-                        .unwrap_or(ret_info),
-                )
-                .to_owned(),
-            );
+            sig.ret = Some(c_type_to_py(
+                ret_info
+                    .trim()
+                    .strip_suffix(" (make an event that contains a C string)")
+                    .unwrap_or(ret_info),
+            ));
         }
 
         let p = params.strip_prefix('(').unwrap_or_else(|| {
@@ -807,7 +692,7 @@ fn sig_from_docstring(fn_name: &str, docstring: &str, malformed: bool) -> Vec<Ra
             sig.params = p
                 .split(',')
                 .map(|x| {
-                    x.rsplit_once(" ").unwrap_or_else(|| match x {
+                    x.rsplit_once(' ').unwrap_or_else(|| match x {
                         "self" => ("", "self"),
                         "buffer" => ("list[int]", "buffer"),
                         _ => {
@@ -821,21 +706,21 @@ fn sig_from_docstring(fn_name: &str, docstring: &str, malformed: bool) -> Vec<Ra
                 .map(|x| {
                     let mut name = x.1.trim();
                     let mut default = None;
-                    if name.contains("=") {
+                    if name.contains('=') {
                         (name, default) = name
-                            .split_once("=")
+                            .split_once('=')
                             .map(|x| (x.0, Some(x.1.to_owned())))
                             .unwrap();
 
                         if let Some(d) = default.as_mut() {
-                            if d.ends_with("U") {
+                            if d.ends_with('U') {
                                 d.pop();
                             } else if d.ends_with("ULL") {
                                 d.truncate(d.len() - 3);
                             }
                         }
                     } else {
-                        name = name.split_once("=").map(|x| x.0).unwrap_or(name);
+                        name = name.split_once('=').map_or(name, |x| x.0);
                     }
 
                     let mut ty = c_type_to_py(x.0.trim());
