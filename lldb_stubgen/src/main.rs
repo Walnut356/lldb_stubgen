@@ -66,7 +66,7 @@ fn repl(msg: &str, child_in: &mut ChildStdin, recv: &Receiver<String>) -> String
                 // dbg!(&l);
             }
             // No line received
-            Err(TryRecvError::Empty) => thread::sleep(Duration::from_secs_f64(0.01)),
+            Err(TryRecvError::Empty) => {}
             // Handler channel hung up (most likely child process ended)
             Err(TryRecvError::Disconnected) => panic!(),
         }
@@ -120,8 +120,10 @@ fn main() {
     let mut output = BufWriter::new(output_file);
 
     output
-        .write_all(b"# ty:ignore[invalid-argument-type, invalid-type-form]\nfrom __future__ import annotations\nfrom typing import Any, Callable, overload, override, TypeAlias, Optional\nCEnum: TypeAlias = int\n\n")
+        .write_all(b"# ty:ignore[invalid-argument-type, invalid-type-form]\nfrom __future__ import annotations\nfrom typing import Any, Callable, overload, override, TypeAlias, Optional, Literal\nCEnum: TypeAlias = int\n\n")
         .unwrap();
+
+    output.write_all(b"class VoidPtr:\n    def __int__(self): ...\n\n");
 
     let version = String::from_utf8(
         std::process::Command::new("lldb")
@@ -183,39 +185,55 @@ fn main() {
                     .unwrap()
                     .id
                     .as_str();
+
+                match n {
+                    "debugger_unique_id" => {
+                        writeln!(output, "debugger_unique_id: int").unwrap();
+                        continue;
+                    }
+                    "debugger" => {
+                        writeln!(output, "debugger: SBDebugger").unwrap();
+                        continue;
+                    }
+                    "target" => {
+                        writeln!(output, "target: SBTarget").unwrap();
+                        continue;
+                    }
+                    "process" => {
+                        writeln!(output, "process: SBProcess").unwrap();
+                        continue;
+                    }
+                    "thread" => {
+                        writeln!(output, "thread: SBThread").unwrap();
+                        continue;
+                    }
+                    "frame" => {
+                        writeln!(output, "frame: SBFrame").unwrap();
+                        continue;
+                    }
+                    _ => {}
+                }
+
                 let (t, v) = check_constant(n, &mut child_in, &receiver);
 
-                let value = match t.as_str() {
+                match t.as_str() {
                     "int" => {
                         let num: Int = v
                             .parse::<i64>()
                             .map(|x| (x as u64).into())
                             .unwrap_or_else(|_| v.parse::<u64>().unwrap().into());
-                        Box::new(Expr::NumberLiteral(ExprNumberLiteral {
-                            value: Number::Int(num),
-                            node_index: AtomicNodeIndex::default(),
-                            range: Default::default(),
-                        }))
-                    }
-                    _ => Box::new(Expr::EllipsisLiteral(ExprEllipsisLiteral {
-                        ..Default::default()
-                    })),
-                };
+                        // Box::new(Expr::NumberLiteral(ExprNumberLiteral {
+                        //     value: Number::Int(num),
+                        //     node_index: AtomicNodeIndex::default(),
+                        //     range: Default::default(),
+                        // }))
 
-                // let new_node = generator.stmt(&Stmt::AnnAssign(StmtAnnAssign {
-                //     node_index: s.node_index().clone(),
-                //     range: s.range,
-                //     target: Box::new(s.targets[0].clone()),
-                //     annotation: Box::new(Expr::Name(ExprName {
-                //         node_index: AtomicNodeIndex::default(),
-                //         range: Default::default(),
-                //         id: Name::new(t),
-                //         ctx: ExprContext::Load,
-                //     })),
-                //     value: Some(value),
-                //     simple: false,
-                // }));
-                writeln!(output, "{n}: {t} = {}", unparse_expr(&value)).unwrap();
+                        writeln!(output, "{n}: Literal[{num}]");
+                    }
+                    _ => {
+                        writeln!(output, "{n}: {t} = ...").unwrap();
+                    }
+                };
             }
             Stmt::FunctionDef(f) => {
                 // let fn_name = f.name.as_str();
@@ -240,7 +258,7 @@ fn main() {
                 handle_class(c);
                 let text = unparse_stmt(stmt);
                 let text = text.replace("\\r\\n", "\n");
-                writeln!(output, "{}", text).unwrap();
+                writeln!(output, "{}\n", text).unwrap();
             }
             Stmt::Try(_) | Stmt::Delete(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => continue,
             _ => {
@@ -349,7 +367,12 @@ fn handle_class(class: &mut StmtClassDef) {
                     f.body.truncate(1);
                 }
 
-                if let Some(mut raw_sig) = resolve_sig(&class.name, &f_name, docstring.map(|x| x.value.to_str()), malformed) {
+                if let Some(mut raw_sig) = resolve_sig(
+                    &class.name,
+                    &f_name,
+                    docstring.map(|x| x.value.to_str()),
+                    malformed,
+                ) {
                     // if f_name.as_str() == "GetBasicType" && class.name.as_str() == "SBType" {
                     //     println!("here");
                     //     println!("{:?}", &f.parameters)
@@ -440,7 +463,11 @@ fn handle_class(class: &mut StmtClassDef) {
                                 body: vec![Stmt::Expr(StmtExpr {
                                     node_index: Default::default(),
                                     range: Default::default(),
-                                    value: Box::new(docstring.map(|x| Expr::StringLiteral(x.clone())).unwrap_or_else(ellipsis_expr)),
+                                    value: Box::new(
+                                        docstring
+                                            .map(|x| Expr::StringLiteral(x.clone()))
+                                            .unwrap_or_else(ellipsis_expr),
+                                    ),
                                 })],
                             };
 
@@ -834,23 +861,39 @@ fn sig_from_docstring(fn_name: &str, docstring: &str, malformed: bool) -> Vec<Ra
 }
 
 fn sig_override(class_name: &str, func_name: &str) -> Option<Vec<RawSig>> {
-    match class_name {
-        "SBDebugger" => SB_DEBUGGER_OVERRIDES.get(func_name).map(|x| x()),
-        "SBFile" => SB_FILE_OVERRIDES.get(func_name).map(|x| x()),
-        "SBAttachInfo" => SB_ATTACH_INFO_OVERRIDES.get(func_name).map(|x| x()),
-        "SBBlock" if func_name == "get_range_at_index" => Some(sigs![
-            ("self", "idx": "int") -> "list[SBAddress]"
-        ]),
-        "SBBreakpoint" => SB_BREAKPOINT_OVERRIDES.get(func_name).map(|x| x()),
-        "SBProcess" if func_name == "ReadMemory" => {
-            Some(sigs![("self", "addr": "int", "length": "int", "error": "SBError") -> "bytes"])
-        }
-        "SBCommandInterpreter" => SB_COMMAND_INTERPRETER_OVERRIDES.get(func_name).map(|x| x()),
-        "SBData" => SB_DATA_OVERRIDES.get(func_name).map(|x| x()),
-        "ranges_access" => RANGES_ACCESS_OVERRIDES.get(func_name).map(|x| x()),
-        _ => None,
-    }
+    OVERRIDES_BY_CLASS
+        .get(class_name)
+        .and_then(|x| x.get(func_name))
+        .map(|x| x())
 }
+
+static OVERRIDES_BY_CLASS: phf::Map<&'static str, &phf::Map<&'static str, fn() -> Vec<RawSig>>> = phf_map!(
+    "SBDebugger" => &SB_DEBUGGER_OVERRIDES,
+    "SBFile" => &SB_FILE_OVERRIDES,
+    "SBAttachInfo" => &SB_ATTACH_INFO_OVERRIDES,
+    "SBBlock" => &SB_BLOCK_OVERRIDES,
+    "SBBreakpoint" => &SB_BREAKPOINT_OVERRIDES,
+    "SBProcess" => &SB_PROCESS_OVERRIDES,
+    "SBCommandInterpreter" => &SB_COMMAND_INTERPRETER_OVERRIDES,
+    "SBData" => &SB_DATA_OVERRIDES,
+    "ranges_access" => &RANGES_ACCESS_OVERRIDES,
+    "SBValue" => &SB_VALUE_OVERRIDES,
+    "SBTarget" => &SB_TARGET_OVERRIDES,
+);
+
+static SB_TARGET_OVERRIDES: phf::Map<&'static str, fn() -> Vec<RawSig>> = phf_map!(
+   "LaunchSimple" => || sigs![("self", "argv": "Optional[list[str]]", "envp": "Optional[list[str]]", "working_directory": "Optional[str]")]
+);
+
+static SB_PROCESS_OVERRIDES: phf::Map<&'static str, fn() -> Vec<RawSig>> = phf_map!(
+   "ReadMemory" => || sigs![("self", "addr": "int", "length": "int", "error": "SBError") -> "bytes"]
+);
+
+static SB_BLOCK_OVERRIDES: phf::Map<&'static str, fn() -> Vec<RawSig>> = phf_map!(
+    "get_range_at_index" => || sigs![
+            ("self", "idx": "int") -> "list[SBAddress]"
+        ],
+);
 
 static SB_DEBUGGER_OVERRIDES: phf::Map<&'static str, fn() -> Vec<RawSig>> = phf_map!(
     "GetBroadcasterClass" => || sigs!(-> CEnum),
@@ -995,6 +1038,15 @@ static SB_DATA_OVERRIDES: phf::Map<&'static str, fn() -> Vec<RawSig>> = phf_map!
     "CreateDataFromInt" => || sigs![("cls", "value": "int", "size": "Optional[int]"="None", "target": "Optional[SBTarget]"="None", "ptr_size": "Optional[int]"="None", "endian": "Optional[CEnum]"="None") -> "SBData"],
     "_make_helper" => || sigs![("self", "sbdata": "SBData", "getfunc": "Callable[[SBData, SBError, slice | int], list[int] | list[float]]", "itemsize": "int") -> "read_data_helper"],
     "ReadRawData" => || sigs![("self", "error": "SBError", "offset": "int", "length": "int") -> "bytes"]
+);
+
+static SB_VALUE_OVERRIDES: phf::Map<&'static str, fn() -> Vec<RawSig>> = phf_map!(
+    "GetOpaqueType" => || sigs![("self") -> "Optional[VoidPtr]"],
+    "GetNumChildren" => || sigs![("self") -> "int", ("self", "max": "int") -> "int"],
+    "synthetic_child_from_expression" => || sigs![("self", "name": "str", "expr": "str", "options": "Optional[SBExpressionOptions]" = "None") -> "SBValue"],
+    "synthetic_child_from_data" => || sigs![("self", "name": "str", "data": "SBData", "type": "SBType") -> "SBValue"],
+    "synthetic_child_from_address" => || sigs![("self", "name": "str", "addr": "int", "type": "SBType") -> "SBValue"],
+    "Clone" => || sigs![("self", "new_name": "str") -> "SBValue"]
 );
 
 fn c_type_to_py(ty: &str) -> String {
